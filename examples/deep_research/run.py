@@ -9,12 +9,15 @@ Uso:
     uv run python examples/deep_research/run.py "sua pergunta de pesquisa"
 """
 
+import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 from deepagents import create_deep_agent
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import HumanMessage
 
 from langchain_codex import ChatCodex
@@ -56,7 +59,28 @@ research_sub_agent = {
 }
 
 # >>> A troca que importa: o cérebro do agente é o plano Codex. <<<
-model = ChatCodex(model="gpt-5.5")
+# REASONING_EFFORT pode baixar o nível (default xhigh) para runs mais rápidos.
+model = ChatCodex(
+    model="gpt-5.5",
+    reasoning_effort=os.environ.get("REASONING_EFFORT", "xhigh"),
+)
+
+
+class SearchLogger(BaseCallbackHandler):
+    """Registra cada chamada de tavily_search (query) durante o run."""
+
+    def __init__(self) -> None:
+        self.searches: list[str] = []
+
+    def on_tool_start(self, serialized, input_str, **kwargs) -> None:
+        name = (serialized or {}).get("name") or kwargs.get("name") or ""
+        if name == "tavily_search":
+            query = input_str
+            inputs = kwargs.get("inputs")
+            if isinstance(inputs, dict) and inputs.get("query"):
+                query = inputs["query"]
+            self.searches.append(str(query))
+            print(f"  [busca {len(self.searches)}] {query}", flush=True)
 
 agent = create_deep_agent(
     model=model,
@@ -73,8 +97,32 @@ def main() -> None:
             "What are the latest developments in small language models in 2025?"
         )
     print(f"\n>>> Pergunta: {question}\n", flush=True)
+    print(">>> Buscas Tavily (ao vivo):", flush=True)
 
-    result = agent.invoke({"messages": [HumanMessage(content=question)]})
+    logger = SearchLogger()
+    result = agent.invoke(
+        {"messages": [HumanMessage(content=question)]},
+        config={"callbacks": [logger], "recursion_limit": 100},
+    )
+
+    # Salva um trace das mensagens (inclui tool calls e resultados das buscas).
+    trace_path = Path(__file__).parent / "last_run_trace.json"
+    trace = []
+    for msg in result["messages"]:
+        trace.append(
+            {
+                "type": msg.__class__.__name__,
+                "text": (getattr(msg, "text", None) or "")[:500],
+                "tool_calls": [tc.get("name") for tc in getattr(msg, "tool_calls", [])],
+            }
+        )
+    trace_path.write_text(json.dumps(trace, ensure_ascii=False, indent=2))
+
+    print(
+        f"\n>>> {len(logger.searches)} busca(s) Tavily executada(s). "
+        f"Trace completo em {trace_path.name}",
+        flush=True,
+    )
 
     final = result["messages"][-1]
     text = getattr(final, "text", None)

@@ -14,3 +14,6 @@ build/
 
 # Config local do Claude Code / harness
 .claude/
+
+# Traces de execução da demo
+examples/deep_research/last_run_trace.json
